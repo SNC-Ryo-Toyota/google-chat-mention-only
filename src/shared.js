@@ -298,12 +298,13 @@
 
     return lines.some(
       (line) =>
-        /^(?:通知設定|通知を管理|通知のカスタマイズ|通知|お知らせ|notifications?|notification\s+settings?|manage\s+notifications?)(?:[\s:：・\-–—(（]|$)/.test(
+        /^(?:notifications?(?:_[a-z]+)?\s+)?(?:通知設定|通知を管理|通知のカスタマイズ|通知|お知らせ|notifications?|notification\s+settings?|manage\s+notifications?)(?:[\s:：・\-–—(（]|$)/.test(
           line
         ) ||
         /(?:スペースの通知|会話の通知|space\s+notifications?|conversation\s+notifications?)/.test(
           line
-        )
+        ) ||
+        /(?:^|[\s:：・\-–—])(?:通知設定|通知を管理|通知)(?:$|[\s:：・\-–—(（])/.test(line)
     );
   }
 
@@ -320,7 +321,7 @@
   function isExcludedHeaderControlLabel(rawText) {
     const text = normalizeInlineText(rawText).toLowerCase();
     if (!text) return false;
-    return /(?:google\s*アプリ|google\s*apps|google\s*アカウント|google\s*account|ステータス|status|アクティブ|active|サイレント|do\s+not\s+disturb|検索|search|ヘルプ|サポート|help|support|チャットを新規作成|new\s+chat|メイン\s*メニュー|main\s+menu|設定$|settings$)/.test(
+    return /(?:google\s*アプリ|google\s*apps|google\s*アカウント|google\s*account|ステータス|status|アクティブ|active|サイレント|do\s+not\s+disturb|検索|search|ヘルプ|サポート|help|support|チャットを新規作成|新しいチャット|new\s+chat|ショートカット|shortcuts?|ダイレクト\s*メッセージ|direct\s+messages?|メイン\s*メニュー|main\s+menu|gemini|studio|戻る|back$|ポップアップで開く|open\s+in\s+pop|meet\s*のリンク|send\s+a\s+meet|リアクション|reaction|宛にメッセージを送信|設定$|settings$)/.test(
       text
     );
   }

@@ -178,12 +178,20 @@
       activeTabId = tab.id;
 
       chrome.tabs.sendMessage(activeTabId, { type: 'GET_SPACE_STATUS' }, (resp) => {
-        if (chrome.runtime.lastError || !resp || !resp.hasTrigger || !resp.spaceId) {
+        if (chrome.runtime.lastError || !resp || !resp.spaceId) {
           setNoSpaceState();
           return;
         }
 
         spaceNameEl.textContent = resp.spaceName || `スペース (${resp.spaceId})`;
+
+        if (!resp.hasTrigger) {
+          spaceBadge.textContent = 'ヘッダー待機中';
+          spaceBadge.className = 'badge is-pending';
+          applyNowBtn.disabled = false;
+          return;
+        }
+
         applyNowBtn.disabled = false;
 
         if (resp.isProcessed) {

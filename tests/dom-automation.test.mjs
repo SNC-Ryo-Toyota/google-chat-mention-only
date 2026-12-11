@@ -377,14 +377,16 @@ test('applyNotificationSetting falls back to second candidate button when first 
   const main = new MockElement('div', { role: 'main' });
   doc.body.appendChild(main);
 
-  // First button has high score (aria-haspopup + text) but opens a non-notifications menu
+  // First button has highest score (explicit space options label) but opens a non-notifications menu
   const wrongBtn = new MockElement(
     'button',
-    { 'aria-haspopup': 'menu', 'aria-label': 'その他のオプション' },
-    'その他'
+    { 'aria-haspopup': 'menu', 'aria-label': 'スペースのオプション' },
+    ''
   );
+  let wrongClicked = false;
   let wrongMenu = null;
   wrongBtn._onClick = () => {
+    wrongClicked = true;
     wrongMenu = new MockElement('div', { role: 'menu' });
     wrongMenu.appendChild(new MockElement('div', { role: 'menuitem' }, 'リンクをコピー'));
     doc.body.appendChild(wrongMenu);
@@ -443,6 +445,7 @@ test('applyNotificationSetting falls back to second candidate button when first 
     dialogTimeoutMs: 500,
   });
 
+  assert.equal(wrongClicked, true);
   assert.equal(result.status, 'updated');
   assert.equal(savedLevel, 'mentions');
 });
@@ -460,4 +463,151 @@ test('detectConversationKindFromDom distinguishes space vs dm via data-group-id 
   spaceMain.appendChild(new MockElement('div', { role: 'tab' }, 'タスク'));
   spaceDoc.body.appendChild(spaceMain);
   assert.equal(domAuto.detectConversationKindFromDom(spaceDoc, 'AAQAB999').kind, 'space');
+});
+
+test('handles real chat.google.com layout where space header sits outside [role="main"]', async () => {
+  const doc = new MockDocument();
+
+  const makeEl = (tag, attrs, text, rect) => {
+    const el = new MockElement(tag, attrs, text);
+    el._rect = Object.assign({ width: 100, height: 32 }, rect);
+    el._rect.right = el._rect.left + el._rect.width;
+    el._rect.bottom = el._rect.top + el._rect.height;
+    return el;
+  };
+
+  // Global top bar (top: 8..16)
+  doc.body.appendChild(
+    makeEl('div', { role: 'button', 'aria-label': 'メインメニュー', 'aria-expanded': 'true' }, '', {
+      top: 8,
+      left: 20,
+    })
+  );
+  doc.body.appendChild(
+    makeEl('c-wiz', { role: 'button', 'aria-label': 'サポート', 'aria-haspopup': 'true' }, '', {
+      top: 12,
+      left: 855,
+    })
+  );
+
+  // Left sidebar outside [role="navigation"] (left: 16..34)
+  doc.body.appendChild(
+    makeEl('button', {}, '新しいチャット', { top: 66, left: 16 })
+  );
+  doc.body.appendChild(
+    makeEl('div', { role: 'button', 'aria-expanded': 'false' }, 'ダイレクト メッセージ', {
+      top: 172,
+      left: 34,
+    })
+  );
+
+  // Space header OUTSIDE [role="main"] (top: 72..80, left: 488..1169)
+  doc.body.appendChild(
+    makeEl('button', { 'aria-label': '戻る' }, '', { top: 78, left: 488, width: 32 })
+  );
+  const spaceTitleBtn = makeEl(
+    'button',
+    { 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    'org_tech-as-oms-nuroチーム',
+    { top: 72, left: 524, width: 220 }
+  );
+  doc.body.appendChild(spaceTitleBtn);
+
+  const moreOptionsBtn = makeEl(
+    'button',
+    { 'aria-label': 'その他のオプション', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    '',
+    { top: 72, left: 983, width: 32 }
+  );
+  let moreOptionsClicked = false;
+  moreOptionsBtn._onClick = () => {
+    moreOptionsClicked = true;
+  };
+  doc.body.appendChild(moreOptionsBtn);
+
+  doc.body.appendChild(
+    makeEl('button', { 'aria-label': 'メンバーパネル, 7 人のメンバー', 'aria-expanded': 'false' }, '', {
+      top: 76,
+      left: 1009,
+      width: 32,
+    })
+  );
+  doc.body.appendChild(
+    makeEl('button', { 'aria-label': 'ボード', 'aria-expanded': 'false' }, '', {
+      top: 76,
+      left: 1169,
+      width: 32,
+    })
+  );
+
+  // [role="main"] wraps ONLY the scrollable message feed
+  const main = makeEl('div', { role: 'main' }, '', {
+    top: 120,
+    left: 480,
+    width: 720,
+    height: 600,
+  });
+  main.appendChild(new MockElement('div', { 'data-group-id': 'space/AAQAREAL123' }));
+  // Message-level buttons inside [role="main"] (must NOT be selected as header triggers)
+  main.appendChild(
+    makeEl('button', { 'aria-label': 'リアクションを追加' }, '', { top: 25, left: 1015, width: 28 })
+  );
+  main.appendChild(
+    makeEl('button', { 'aria-label': 'その他のオプション', 'aria-haspopup': 'menu' }, '', {
+      top: 25,
+      left: 1050,
+      width: 28,
+    })
+  );
+  doc.body.appendChild(main);
+
+  // Wire space title dropdown menu -> Notifications -> Dialog
+  let savedLevel = 'all';
+  spaceTitleBtn._onClick = () => {
+    const menu = new MockElement('div', { role: 'menu' });
+    const notifItem = new MockElement('div', { role: 'menuitem' }, 'notifications_active\n通知');
+    notifItem._onClick = () => {
+      menu.remove();
+      const dialog = new MockElement('div', { role: 'dialog' });
+      const rAll = new MockElement('div', { role: 'radio', 'aria-checked': 'true' }, 'すべて');
+      const rMentions = new MockElement('div', { role: 'radio', 'aria-checked': 'false' }, '自分に関連');
+      rMentions._onClick = () => {
+        rAll.setAttribute('aria-checked', 'false');
+        rMentions.setAttribute('aria-checked', 'true');
+      };
+      const saveBtn = new MockElement('button', {}, '保存');
+      saveBtn._onClick = () => {
+        savedLevel = 'mentions';
+        dialog.remove();
+      };
+      dialog.appendChild(rAll);
+      dialog.appendChild(rMentions);
+      dialog.appendChild(saveBtn);
+      doc.body.appendChild(dialog);
+    };
+    menu.appendChild(notifItem);
+    doc.body.appendChild(menu);
+  };
+
+  assert.deepEqual(domAuto.detectConversationKindFromDom(doc, 'AAQAREAL123'), {
+    kind: 'space',
+    id: 'AAQAREAL123',
+  });
+  assert.equal(domAuto.detectSpaceName(doc), 'org_tech-as-oms-nuroチーム');
+
+  const candidates = domAuto.findNotificationTriggerCandidates(doc);
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates[0].element, spaceTitleBtn);
+  assert.equal(candidates[1].element, moreOptionsBtn);
+
+  const result = await domAuto.applyNotificationSetting(doc, {
+    targetLevel: 'mentions',
+    menuTimeoutMs: 500,
+    dialogTimeoutMs: 500,
+  });
+
+  assert.equal(result.status, 'updated');
+  assert.equal(result.spaceName, 'org_tech-as-oms-nuroチーム');
+  assert.equal(savedLevel, 'mentions');
+  assert.equal(moreOptionsClicked, false);
 });

@@ -144,6 +144,8 @@ test('isNotificationsMenuLabel matches notifications menu items without false po
   assert.equal(shared.isNotificationsMenuLabel('通知\nすべて'), true);
   assert.equal(shared.isNotificationsMenuLabel('通知: すべて'), true);
   assert.equal(shared.isNotificationsMenuLabel('通知を管理'), true);
+  assert.equal(shared.isNotificationsMenuLabel('notifications_active 通知'), true);
+  assert.equal(shared.isNotificationsMenuLabel('notifications\n通知設定'), true);
   assert.equal(shared.isNotificationsMenuLabel('お知らせ'), true);
   assert.equal(shared.isNotificationsMenuLabel('Notifications'), true);
   assert.equal(shared.isNotificationsMenuLabel('Notifications: All'), true);

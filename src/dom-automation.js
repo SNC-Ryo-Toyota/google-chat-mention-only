@@ -230,35 +230,78 @@
     });
   }
 
-  function getMainScope(doc) {
+  function getMainElement(doc) {
     if (!doc || typeof doc.querySelector !== 'function') return null;
     const main = doc.querySelector('[role="main"], main');
     if (main && isElementVisible(main)) return main;
+    return null;
+  }
+
+  function getMainScope(doc) {
+    const main = getMainElement(doc);
+    if (main) return main;
+    if (!doc) return null;
     return doc.body || doc.documentElement;
   }
 
-  function detectSpaceName(doc) {
-    const scope = getMainScope(doc);
-    if (!scope || typeof scope.querySelectorAll !== 'function') return '';
+  function isInsideMain(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest('[role="main"], main'));
+  }
 
-    const headings = Array.from(scope.querySelectorAll('h1, h2, [role="heading"]'));
-    for (const h of headings) {
-      if (!isElementVisible(h) || isInsideNavigation(h)) continue;
-      const rect = getRect(h);
-      if (rect.top > 180) continue;
-      const text = ns.normalizeInlineText(h.innerText || h.textContent || '');
-      if (text && !ns.isExcludedHeaderControlLabel(text)) {
-        return text;
+  function getHeaderButtonsInArea(doc, { excludeMain }) {
+    const rootEl = doc && (doc.body || doc.documentElement);
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return [];
+
+    const main = getMainElement(doc);
+    const mainRect = main ? getRect(main) : null;
+    // On live chat.google.com, global top bar is top ~8..56px, left sidebar is left < mainRect.left,
+    // space header sits directly above [role="main"] (top ~72..80px, left >= mainRect.left).
+    const hasSpatialMain =
+      Boolean(mainRect) &&
+      typeof mainRect.top === 'number' &&
+      typeof mainRect.left === 'number' &&
+      (mainRect.top >= 80 || mainRect.left >= 150);
+
+    const minTop = hasSpatialMain && mainRect.top >= 80 ? 45 : 0;
+    const maxTop = hasSpatialMain && mainRect.top >= 80 ? Math.min(200, mainRect.top + 30) : 160;
+    const minLeft = hasSpatialMain && mainRect.left >= 150 ? mainRect.left - 60 : -Infinity;
+
+    return Array.from(rootEl.querySelectorAll('button, [role="button"]')).filter((el) => {
+      if (!isElementVisible(el) || isInsideNavigation(el)) return false;
+      if (excludeMain && main && isInsideMain(el)) return false;
+
+      const rect = getRect(el);
+      if (rect.top < minTop || rect.top > maxTop) return false;
+      if (rect.left < minLeft) return false;
+      return true;
+    });
+  }
+
+  function detectSpaceName(doc) {
+    const candidates = findNotificationTriggerCandidates(doc);
+    for (const c of candidates) {
+      if (c.type !== 'space_menu_button' || !c.element) continue;
+      const txt = ns.normalizeInlineText(c.element.innerText || c.element.textContent || '');
+      if (txt && txt.length <= 80 && !ns.isExcludedHeaderControlLabel(txt)) {
+        return txt;
       }
     }
 
-    const trigger = findNotificationTrigger(doc);
-    if (trigger && trigger.element) {
-      const txt = ns.normalizeInlineText(
-        trigger.element.innerText || trigger.element.textContent || ''
-      );
-      if (txt && txt.length <= 80 && !ns.isExcludedHeaderControlLabel(txt)) {
-        return txt;
+    const rootEl = doc && (doc.body || doc.documentElement);
+    if (rootEl && typeof rootEl.querySelectorAll === 'function') {
+      const main = getMainElement(doc);
+      const mainRect = main ? getRect(main) : null;
+      const minLeft = mainRect && mainRect.left >= 150 ? mainRect.left - 60 : -Infinity;
+      const headings = Array.from(rootEl.querySelectorAll('h1, h2, [role="heading"]'));
+      for (const h of headings) {
+        if (!isElementVisible(h) || isInsideNavigation(h)) continue;
+        const rect = getRect(h);
+        if (rect.top < 0 || rect.top > 180 || rect.left < minLeft) continue;
+        const text = ns.normalizeInlineText(h.innerText || h.textContent || '');
+        if (text && !ns.isExcludedHeaderControlLabel(text)) {
+          return text;
+        }
       }
     }
 
@@ -282,12 +325,14 @@
   function detectConversationKindFromDom(doc, expectedId) {
     const docs = getSearchDocuments(doc);
 
-    // 1. Check data-group-id in main pane first
+    // 1. Check data-group-id in main pane first (excluding sidebar navigation)
     for (const d of docs) {
       const scope = getMainScope(d);
       if (!scope || typeof scope.querySelectorAll !== 'function') continue;
 
-      const groupNodes = Array.from(scope.querySelectorAll('[data-group-id]'));
+      const groupNodes = Array.from(scope.querySelectorAll('[data-group-id]')).filter(
+        (node) => !isInsideNavigation(node)
+      );
       for (const node of groupNodes) {
         const gid = node.getAttribute('data-group-id') || '';
         if (expectedId) {
@@ -325,27 +370,29 @@
       }
     }
 
-    // 3. Space-specific UI heuristics inside main pane:
-    //    Spaces have Chat/Shared/Tasks tabs or member count controls or "Space options" menu
-    const scope = getMainScope(doc);
-    if (scope && typeof scope.querySelectorAll === 'function') {
-      const tabs = Array.from(scope.querySelectorAll('[role="tab"]')).filter(isElementVisible);
+    // 3. Space-specific UI heuristics (check both header outside main and tabs inside main):
+    //    Spaces have Chat/Shared/Tasks tabs, Board/ToDo/Members panel controls, or "Space options" menu
+    const rootEl = doc && (doc.body || doc.documentElement);
+    if (rootEl && typeof rootEl.querySelectorAll === 'function') {
+      const tabs = Array.from(rootEl.querySelectorAll('[role="tab"]')).filter(
+        (t) => isElementVisible(t) && !isInsideNavigation(t)
+      );
       const tabTexts = tabs.map((t) =>
         ns.normalizeInlineText(t.innerText || t.textContent || '').toLowerCase()
       );
       const hasSpaceTabs =
-        tabTexts.some((t) => /^(?:タスク|tasks?)$/.test(t)) ||
+        tabTexts.some((t) => /^(?:タスク|todo\s*リスト|tasks?)$/.test(t)) ||
         (tabTexts.some((t) => /^(?:チャット|chat)$/.test(t)) &&
-          tabTexts.some((t) => /^(?:共有|ファイル|shared|files?)$/.test(t)));
+          tabTexts.some((t) => /^(?:共有|共有中|ファイル|shared|files?)$/.test(t)));
       if (hasSpaceTabs) {
         return { kind: 'space', id: expectedId || null };
       }
 
-      const headerControls = Array.from(
-        scope.querySelectorAll('button, [role="button"]')
-      ).filter((el) => isElementVisible(el) && !isInsideNavigation(el) && getRect(el).top <= 160);
+      const headerControls = getHeaderButtonsInArea(doc, { excludeMain: false });
       const hasSpaceControl = headerControls.some((btn) =>
-        /(?:スペース|space|\d+\s*(?:人のメンバー|メンバー|members?))/i.test(getElementLabel(btn))
+        /(?:スペース|space|メンバーパネル|members?\s+panel|\d+\s*(?:人のメンバー|メンバー|members?)|todo\s*リスト|ボード|\bboard\b)/i.test(
+          getElementLabel(btn)
+        )
       );
       if (hasSpaceControl) {
         return { kind: 'space', id: expectedId || null };
@@ -355,20 +402,11 @@
     return { kind: 'unknown', id: expectedId || null };
   }
 
-  function findNotificationTriggerCandidates(doc) {
-    const scope = getMainScope(doc);
-    if (!scope || typeof scope.querySelectorAll !== 'function') return [];
-
-    const buttons = Array.from(scope.querySelectorAll('button, [role="button"]')).filter(
-      (el) => isElementVisible(el) && !isInsideNavigation(el)
-    );
-
+  function scoreTriggerButtons(buttons) {
     const candidates = [];
 
     // 1. Direct Notifications bell/button in space header
     for (const btn of buttons) {
-      const rect = getRect(btn);
-      if (rect.top > 160) continue;
       const label = getElementLabel(btn);
       if (ns.isExcludedHeaderControlLabel(label)) continue;
       if (ns.isNotificationsMenuLabel(label)) {
@@ -384,7 +422,6 @@
     // 2. Score candidate space-header dropdown / more-options buttons
     for (const btn of buttons) {
       const rect = getRect(btn);
-      if (rect.top > 160) continue;
 
       const ariaLabel = (btn.getAttribute && btn.getAttribute('aria-label')) || '';
       const tooltip = (btn.getAttribute && btn.getAttribute('data-tooltip')) || '';
@@ -394,37 +431,37 @@
       if (ns.isExcludedHeaderControlLabel(fullLabel)) continue;
       if (ns.isNotificationsMenuLabel(fullLabel)) continue;
 
-      // Avoid clicking non-menu utility buttons in space header (search, huddle, thread, add member, files, etc.)
+      // Avoid clicking non-menu utility buttons in space header (search, huddle, thread, members, board, etc.)
       if (
-        /(?:メンバーを追加|add\s+people|add\s+members?|ハドル|huddle|ビデオ|video|通話|call|スレッド|threads?|ピン留め|pinned|詳細パネル|side\s+panel|最小化|minimize|閉じる|close)/i.test(
+        /(?:メンバーを追加|メンバーパネル|add\s+people|add\s+members?|members?\s+panel|ハドル|huddle|ビデオ|video|通話|call|スレッド|threads?|ピン留め|pinned|詳細パネル|side\s+panel|最小化|minimize|閉じる|close|共有中|shared|todo\s*リスト|tasks?|ボード|\bboard\b)/i.test(
           `${ariaLabel} ${tooltip} ${ownText}`
         )
       ) {
         continue;
       }
 
-      const hasPopup =
-        btn.getAttribute &&
-        (btn.getAttribute('aria-haspopup') === 'menu' ||
-          btn.getAttribute('aria-haspopup') === 'true' ||
-          btn.getAttribute('aria-expanded') !== null);
+      const ariaHasPopup = btn.getAttribute && btn.getAttribute('aria-haspopup');
+      const hasMenuPopup = ariaHasPopup === 'menu' || ariaHasPopup === 'true';
+      const hasPopup = hasMenuPopup || (btn.getAttribute && btn.getAttribute('aria-expanded') !== null);
+
+      const isExplicitSpaceMenu =
+        /(?:スペースのオプション|スペース\s*メニュー|スペースの設定|会話のオプション|space\s+options|space\s+menu|space\s+settings|conversation\s+options)/i.test(
+          `${ariaLabel} ${tooltip}`
+        );
+      const isMoreOptions =
+        /(?:その他のオプション|その他|more\s+options)/i.test(`${ariaLabel} ${tooltip}`);
 
       let score = 0;
 
-      if (
-        /(?:スペースのオプション|スペース\s*メニュー|スペースの設定|会話のオプション|space\s+options|space\s+menu|space\s+settings|conversation\s+options)/i.test(
-          `${ariaLabel} ${tooltip}`
-        )
-      ) {
-        score += 130;
-      } else if (
-        /(?:その他のオプション|その他|more\s+options)/i.test(`${ariaLabel} ${tooltip}`) &&
-        hasPopup
-      ) {
+      if (isExplicitSpaceMenu) {
+        score += 150;
+      } else if (hasMenuPopup && ownText.length >= 1 && ownText.length <= 80 && !isMoreOptions) {
+        // Primary space title dropdown button (e.g. <button aria-haspopup="menu">Space Name</button>)
+        score += 145;
+      } else if (isMoreOptions && hasPopup) {
+        // Secondary fallback: overflow / more-options menu button
         score += 95;
-      }
-
-      if (hasPopup) {
+      } else if (hasPopup) {
         score += 45;
         if (ownText.length >= 1 && ownText.length <= 80) {
           score += 35;
@@ -439,10 +476,10 @@
           btn.parentElement.querySelector &&
           Boolean(btn.parentElement.querySelector('h1, h2, [role="heading"]')));
       if (nearHeading) {
-        score += 55;
+        score += 30;
       }
 
-      if (rect.top >= 0 && rect.top <= 110) {
+      if (rect.top >= 0 && rect.top <= 120) {
         score += 10;
       }
 
@@ -458,6 +495,20 @@
 
     candidates.sort((a, b) => b.score - a.score);
     return candidates;
+  }
+
+  function findNotificationTriggerCandidates(doc) {
+    // On live chat.google.com, the space header sits OUTSIDE [role="main"] (directly above the message feed).
+    // Search outside [role="main"] first so message-list buttons inside [role="main"] are never confused with header buttons.
+    const outsideMainButtons = getHeaderButtonsInArea(doc, { excludeMain: true });
+    const outsideCandidates = scoreTriggerButtons(outsideMainButtons);
+    if (outsideCandidates.length > 0) {
+      return outsideCandidates;
+    }
+
+    // Fallback: layouts where the space header is rendered inside [role="main"]
+    const allHeaderButtons = getHeaderButtonsInArea(doc, { excludeMain: false });
+    return scoreTriggerButtons(allHeaderButtons);
   }
 
   function findNotificationTrigger(doc) {
@@ -484,10 +535,20 @@
       '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]';
 
     for (const menu of findVisibleMenus(doc)) {
+      let foundInMenu = 0;
       for (const el of Array.from(menu.querySelectorAll(itemSelector))) {
         if (isElementVisible(el) && !seen.has(el)) {
           seen.add(el);
           items.push(el);
+          foundInMenu += 1;
+        }
+      }
+      if (foundInMenu === 0) {
+        for (const el of Array.from(menu.querySelectorAll('button, [role="button"], li'))) {
+          if (isElementVisible(el) && !seen.has(el)) {
+            seen.add(el);
+            items.push(el);
+          }
         }
       }
     }

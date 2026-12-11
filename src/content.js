@@ -5,6 +5,7 @@
   if (!ns) return;
 
   const MAX_AUTO_RETRIES_PER_SPACE = 3;
+  const MAX_NOT_READY_RETRIES_PER_SPACE = 8;
   const CHECK_DEBOUNCE_MS = 450;
   const POLL_INTERVAL_MS = 1200;
   const STORAGE_LOCK_TTL_MS = 8000;
@@ -20,6 +21,7 @@
   let scheduledTimer = null;
   let lastSeenSpaceId = null;
   const sessionFailCounts = new Map();
+  const sessionNotReadyCounts = new Map();
 
   function hasChromeStorage() {
     return typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
@@ -229,6 +231,14 @@
     }, 2800);
   }
 
+  function isTopFrame() {
+    try {
+      return window === window.top;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   async function runForSpace(spaceId, { force = false } = {}) {
     if (!spaceId) {
       return { status: 'not_space', reason: 'no_space_id' };
@@ -240,6 +250,16 @@
     // Only execute in the frame that actually renders the space header trigger
     const trigger = ns.findNotificationTrigger(document);
     if (!trigger) {
+      if (force) {
+        const failed = {
+          status: 'failed',
+          reason: 'trigger_not_found',
+          spaceName: ns.detectSpaceName(document),
+        };
+        await persistSpaceResult(spaceId, failed);
+        showToast('スペースのメニューボタンが見つかりませんでした', 'error');
+        return failed;
+      }
       return { status: 'not_ready', reason: 'trigger_not_found' };
     }
 
@@ -273,6 +293,7 @@
 
       if (result.status === 'updated' || result.status === 'skipped') {
         sessionFailCounts.delete(spaceId);
+        sessionNotReadyCounts.delete(spaceId);
         await persistSpaceResult(spaceId, result);
 
         if (result.status === 'updated') {
@@ -308,6 +329,7 @@
 
       if (spaceId !== lastSeenSpaceId) {
         lastSeenSpaceId = spaceId;
+        sessionNotReadyCounts.delete(spaceId);
       }
 
       if (state.processedSpaces[spaceId]) return;
@@ -315,11 +337,12 @@
 
       const result = await runForSpace(spaceId, { force: false });
       if (result.status === 'deferred' || result.status === 'not_ready') {
-        // Retry once more shortly while the space view finishes rendering
-        if (!scheduledTimer && !state.processedSpaces[spaceId]) {
+        const tries = (sessionNotReadyCounts.get(spaceId) || 0) + 1;
+        sessionNotReadyCounts.set(spaceId, tries);
+        if (tries < MAX_NOT_READY_RETRIES_PER_SPACE && !scheduledTimer && !state.processedSpaces[spaceId]) {
           scheduledTimer = setTimeout(() => {
             scheduledTimer = null;
-            runForSpace(spaceId, { force: false });
+            scheduleCheck(0);
           }, 1200);
         }
       }
@@ -360,6 +383,7 @@
             ? Object.assign({}, changes.processedSpaces.newValue)
             : {};
         sessionFailCounts.clear();
+        sessionNotReadyCounts.clear();
         if (state.settings.enabled) shouldRecheck = true;
       }
 
@@ -383,8 +407,8 @@
       if (message.type === 'GET_SPACE_STATUS') {
         const spaceId = getCurrentSpaceId();
         const hasTrigger = Boolean(ns.findNotificationTrigger(document));
-        if (!hasTrigger) {
-          // Only the frame rendering the active space view should reply
+        if (!hasTrigger && !isTopFrame()) {
+          // Only reply from the frame rendering the trigger or the top chat frame
           return undefined;
         }
         sendResponse({
@@ -400,7 +424,7 @@
       if (message.type === 'APPLY_CURRENT_SPACE') {
         const spaceId = getCurrentSpaceId();
         const hasTrigger = Boolean(ns.findNotificationTrigger(document));
-        if (!hasTrigger) {
+        if (!hasTrigger && !isTopFrame()) {
           return undefined;
         }
         runForSpace(spaceId, { force: true }).then((result) => {
@@ -427,12 +451,23 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Fallback poll for pushState-based navigation across iframes
+  // Fallback poll for pushState-based navigation and late header mount
   setInterval(() => {
     if (!state.settings.enabled || inFlight) return;
     const spaceId = getCurrentSpaceId();
-    if (spaceId && spaceId !== lastSeenSpaceId) {
+    if (!spaceId) return;
+    if (spaceId !== lastSeenSpaceId) {
       scheduleCheck(250);
+      return;
+    }
+    if (
+      !scheduledTimer &&
+      !state.processedSpaces[spaceId] &&
+      (sessionFailCounts.get(spaceId) || 0) < MAX_AUTO_RETRIES_PER_SPACE &&
+      (sessionNotReadyCounts.get(spaceId) || 0) < MAX_NOT_READY_RETRIES_PER_SPACE &&
+      ns.findNotificationTrigger(document)
+    ) {
+      scheduleCheck(100);
     }
   }, POLL_INTERVAL_MS);
 
