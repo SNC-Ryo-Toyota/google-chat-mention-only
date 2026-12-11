@@ -121,6 +121,12 @@
       meta.textContent = formatTime(log.timestamp);
 
       li.appendChild(title);
+      if (log.debug) {
+        const debugEl = document.createElement('div');
+        debugEl.className = 'log-meta';
+        debugEl.textContent = log.debug;
+        li.appendChild(debugEl);
+      }
       li.appendChild(meta);
       logsListEl.appendChild(li);
     }

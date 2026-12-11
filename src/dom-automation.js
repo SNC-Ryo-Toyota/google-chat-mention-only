@@ -265,29 +265,123 @@
     return '';
   }
 
-  function findNotificationTrigger(doc) {
+  function getSearchDocuments(doc) {
+    const docs = [];
+    if (doc) docs.push(doc);
+    try {
+      const win = doc && doc.defaultView;
+      if (win && win.top && win.top.document && win.top.document !== doc) {
+        docs.push(win.top.document);
+      }
+    } catch (_err) {
+      // Cross-origin top frame: ignore
+    }
+    return docs;
+  }
+
+  function detectConversationKindFromDom(doc, expectedId) {
+    const docs = getSearchDocuments(doc);
+
+    // 1. Check data-group-id in main pane first
+    for (const d of docs) {
+      const scope = getMainScope(d);
+      if (!scope || typeof scope.querySelectorAll !== 'function') continue;
+
+      const groupNodes = Array.from(scope.querySelectorAll('[data-group-id]'));
+      for (const node of groupNodes) {
+        const gid = node.getAttribute('data-group-id') || '';
+        if (expectedId) {
+          if (gid === `space/${expectedId}`) return { kind: 'space', id: expectedId };
+          if (gid === `dm/${expectedId}`) return { kind: 'dm', id: expectedId };
+        }
+      }
+      for (const node of groupNodes) {
+        const gid = node.getAttribute('data-group-id') || '';
+        const spaceId = ns.extractSpaceIdFromGroupId(gid);
+        if (spaceId) return { kind: 'space', id: spaceId };
+      }
+      if (groupNodes.some((n) => /^dm\//.test(n.getAttribute('data-group-id') || ''))) {
+        return { kind: 'dm', id: expectedId || null };
+      }
+    }
+
+    // 2. Check active sidebar item with data-group-id
+    for (const d of docs) {
+      if (typeof d.querySelectorAll !== 'function') continue;
+      const activeItems = Array.from(
+        d.querySelectorAll(
+          '[role="navigation"] [aria-current="page"], [role="navigation"] [aria-selected="true"], [data-group-id][aria-selected="true"]'
+        )
+      );
+      for (const item of activeItems) {
+        const host =
+          (item.getAttribute && item.getAttribute('data-group-id') ? item : null) ||
+          (item.closest && item.closest('[data-group-id]'));
+        if (!host) continue;
+        const gid = host.getAttribute('data-group-id') || '';
+        const spaceId = ns.extractSpaceIdFromGroupId(gid);
+        if (spaceId) return { kind: 'space', id: spaceId };
+        if (/^dm\//.test(gid)) return { kind: 'dm', id: expectedId || null };
+      }
+    }
+
+    // 3. Space-specific UI heuristics inside main pane:
+    //    Spaces have Chat/Shared/Tasks tabs or member count controls or "Space options" menu
     const scope = getMainScope(doc);
-    if (!scope || typeof scope.querySelectorAll !== 'function') return null;
+    if (scope && typeof scope.querySelectorAll === 'function') {
+      const tabs = Array.from(scope.querySelectorAll('[role="tab"]')).filter(isElementVisible);
+      const tabTexts = tabs.map((t) =>
+        ns.normalizeInlineText(t.innerText || t.textContent || '').toLowerCase()
+      );
+      const hasSpaceTabs =
+        tabTexts.some((t) => /^(?:タスク|tasks?)$/.test(t)) ||
+        (tabTexts.some((t) => /^(?:チャット|chat)$/.test(t)) &&
+          tabTexts.some((t) => /^(?:共有|ファイル|shared|files?)$/.test(t)));
+      if (hasSpaceTabs) {
+        return { kind: 'space', id: expectedId || null };
+      }
+
+      const headerControls = Array.from(
+        scope.querySelectorAll('button, [role="button"]')
+      ).filter((el) => isElementVisible(el) && !isInsideNavigation(el) && getRect(el).top <= 160);
+      const hasSpaceControl = headerControls.some((btn) =>
+        /(?:スペース|space|\d+\s*(?:人のメンバー|メンバー|members?))/i.test(getElementLabel(btn))
+      );
+      if (hasSpaceControl) {
+        return { kind: 'space', id: expectedId || null };
+      }
+    }
+
+    return { kind: 'unknown', id: expectedId || null };
+  }
+
+  function findNotificationTriggerCandidates(doc) {
+    const scope = getMainScope(doc);
+    if (!scope || typeof scope.querySelectorAll !== 'function') return [];
 
     const buttons = Array.from(scope.querySelectorAll('button, [role="button"]')).filter(
       (el) => isElementVisible(el) && !isInsideNavigation(el)
     );
 
-    // 1. Check if the space header directly exposes a Notifications bell/button
+    const candidates = [];
+
+    // 1. Direct Notifications bell/button in space header
     for (const btn of buttons) {
       const rect = getRect(btn);
       if (rect.top > 160) continue;
       const label = getElementLabel(btn);
       if (ns.isExcludedHeaderControlLabel(label)) continue;
       if (ns.isNotificationsMenuLabel(label)) {
-        return { type: 'direct_notifications_button', element: btn };
+        candidates.push({
+          type: 'direct_notifications_button',
+          element: btn,
+          score: 200,
+          label,
+        });
       }
     }
 
     // 2. Score candidate space-header dropdown / more-options buttons
-    let best = null;
-    let bestScore = -1;
-
     for (const btn of buttons) {
       const rect = getRect(btn);
       if (rect.top > 160) continue;
@@ -298,6 +392,16 @@
       const fullLabel = getElementLabel(btn);
 
       if (ns.isExcludedHeaderControlLabel(fullLabel)) continue;
+      if (ns.isNotificationsMenuLabel(fullLabel)) continue;
+
+      // Avoid clicking non-menu utility buttons in space header (search, huddle, thread, add member, files, etc.)
+      if (
+        /(?:メンバーを追加|add\s+people|add\s+members?|ハドル|huddle|ビデオ|video|通話|call|スレッド|threads?|ピン留め|pinned|詳細パネル|side\s+panel|最小化|minimize|閉じる|close)/i.test(
+          `${ariaLabel} ${tooltip} ${ownText}`
+        )
+      ) {
+        continue;
+      }
 
       const hasPopup =
         btn.getAttribute &&
@@ -312,7 +416,7 @@
           `${ariaLabel} ${tooltip}`
         )
       ) {
-        score += 120;
+        score += 130;
       } else if (
         /(?:その他のオプション|その他|more\s+options)/i.test(`${ariaLabel} ${tooltip}`) &&
         hasPopup
@@ -330,46 +434,88 @@
       // Check proximity to a header heading (space name)
       const nearHeading =
         (btn.querySelector && Boolean(btn.querySelector('h1, h2, [role="heading"]'))) ||
-        (btn.closest && Boolean(btn.closest('h1, h2, [role="heading"]')));
+        (btn.closest && Boolean(btn.closest('h1, h2, [role="heading"]'))) ||
+        (btn.parentElement &&
+          btn.parentElement.querySelector &&
+          Boolean(btn.parentElement.querySelector('h1, h2, [role="heading"]')));
       if (nearHeading) {
-        score += 50;
+        score += 55;
       }
 
-      // Space header is typically in the upper-left area of the main pane
       if (rect.top >= 0 && rect.top <= 110) {
         score += 10;
       }
 
-      if (score >= 70 && score > bestScore) {
-        bestScore = score;
-        best = btn;
+      if (score >= 60) {
+        candidates.push({
+          type: 'space_menu_button',
+          element: btn,
+          score,
+          label: fullLabel,
+        });
       }
     }
 
-    if (best) {
-      return { type: 'space_menu_button', element: best };
-    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates;
+  }
 
-    return null;
+  function findNotificationTrigger(doc) {
+    const candidates = findNotificationTriggerCandidates(doc);
+    return candidates.length > 0 ? candidates[0] : null;
   }
 
   function findVisibleMenus(doc) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    return Array.from(doc.querySelectorAll('[role="menu"]')).filter(isElementVisible);
+    const out = [];
+    for (const d of getSearchDocuments(doc)) {
+      if (typeof d.querySelectorAll !== 'function') continue;
+      const menus = Array.from(d.querySelectorAll('[role="menu"], [role="listbox"]')).filter(
+        isElementVisible
+      );
+      out.push(...menus);
+    }
+    return out;
+  }
+
+  function findVisibleMenuItems(doc) {
+    const items = [];
+    const seen = new Set();
+    const itemSelector =
+      '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"]';
+
+    for (const menu of findVisibleMenus(doc)) {
+      for (const el of Array.from(menu.querySelectorAll(itemSelector))) {
+        if (isElementVisible(el) && !seen.has(el)) {
+          seen.add(el);
+          items.push(el);
+        }
+      }
+    }
+
+    // Fallback: some Google Chat menus render menuitem elements outside a role="menu" wrapper
+    if (items.length === 0) {
+      for (const d of getSearchDocuments(doc)) {
+        if (typeof d.querySelectorAll !== 'function') continue;
+        for (const el of Array.from(
+          d.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]')
+        )) {
+          if (isElementVisible(el) && !seen.has(el)) {
+            seen.add(el);
+            items.push(el);
+          }
+        }
+      }
+    }
+
+    return items;
   }
 
   function findNotificationsMenuItem(doc) {
-    const menus = findVisibleMenus(doc);
-    for (const menu of menus) {
-      const items = Array.from(
-        menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]')
-      ).filter(isElementVisible);
-
-      for (const item of items) {
-        const label = getElementLabel(item);
-        if (ns.isNotificationsMenuLabel(label)) {
-          return item;
-        }
+    const items = findVisibleMenuItems(doc);
+    for (const item of items) {
+      const label = getElementLabel(item);
+      if (ns.isNotificationsMenuLabel(label)) {
+        return item;
       }
     }
     return null;
@@ -417,16 +563,18 @@
   }
 
   function findNotificationDialog(doc) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
-    const dialogs = Array.from(
-      doc.querySelectorAll('[role="dialog"], [role="alertdialog"]')
-    ).filter(isElementVisible);
+    for (const d of getSearchDocuments(doc)) {
+      if (typeof d.querySelectorAll !== 'function') continue;
+      const dialogs = Array.from(
+        d.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+      ).filter(isElementVisible);
 
-    for (const dialog of dialogs) {
-      const options = extractRadioOptionsFromDialog(dialog, doc);
-      const classifiedCount = options.filter((o) => o.level !== null).length;
-      if (options.length >= 2 && classifiedCount >= 2) {
-        return { dialog, options };
+      for (const dialog of dialogs) {
+        const options = extractRadioOptionsFromDialog(dialog, d);
+        const classifiedCount = options.filter((o) => o.level !== null).length;
+        if (options.length >= 2 && classifiedCount >= 2) {
+          return { dialog, dialogDoc: d, options };
+        }
       }
     }
     return null;
@@ -448,21 +596,25 @@
   }
 
   async function closeDialogGracefully(doc, dialog) {
+    const targetDoc = (dialog && dialog.ownerDocument) || doc;
     const cancelBtn = findDialogButton(dialog, ns.isCancelButtonLabel);
     if (cancelBtn) {
       triggerClick(cancelBtn);
     } else {
-      pressEscape(doc);
+      pressEscape(targetDoc);
     }
-    await waitForCondition(doc, () => !isElementVisible(dialog), 1000, 40);
+    await waitForCondition(targetDoc, () => !isElementVisible(dialog), 1000, 40);
   }
 
   function hasOpenUserOverlay(doc) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-    const overlays = Array.from(
-      doc.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')
-    );
-    return overlays.some(isElementVisible);
+    for (const d of getSearchDocuments(doc)) {
+      if (typeof d.querySelectorAll !== 'function') continue;
+      const overlays = Array.from(
+        d.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"]')
+      );
+      if (overlays.some(isElementVisible)) return true;
+    }
+    return false;
   }
 
   function hasUnsentTypedMessage(doc) {
@@ -480,13 +632,25 @@
     return value.trim().length > 0;
   }
 
+  async function closeMenusGracefully(doc) {
+    for (const d of getSearchDocuments(doc)) {
+      pressEscape(d);
+    }
+    await waitForCondition(
+      doc,
+      () => findVisibleMenus(doc).length === 0 && findVisibleMenuItems(doc).length === 0,
+      500,
+      30
+    );
+  }
+
   async function applyNotificationSetting(doc, options) {
     const opts = Object.assign(
       {
         targetLevel: 'mentions',
         preserveNone: true,
         force: false,
-        menuTimeoutMs: 2000,
+        menuTimeoutMs: 1500,
         dialogTimeoutMs: 2500,
         selectTimeoutMs: 1000,
         closeTimeoutMs: 2500,
@@ -503,66 +667,106 @@
       }
     }
 
-    const trigger = findNotificationTrigger(doc);
-    if (!trigger) {
+    const candidates = findNotificationTriggerCandidates(doc).slice(0, 3);
+    if (candidates.length === 0) {
       return { status: 'not_ready', reason: 'trigger_not_found' };
     }
 
     const spaceName = detectSpaceName(doc);
     let openedMenu = false;
+    const attemptLogs = [];
 
     try {
-      triggerClick(trigger.element);
+      let dialogMatch = null;
 
-      if (trigger.type === 'space_menu_button') {
+      for (const trigger of candidates) {
+        triggerClick(trigger.element);
+
+        if (trigger.type === 'direct_notifications_button') {
+          dialogMatch = await waitForCondition(
+            doc,
+            () => findNotificationDialog(doc),
+            opts.dialogTimeoutMs,
+            40
+          );
+          if (dialogMatch) break;
+          attemptLogs.push(`direct[${trigger.label.slice(0, 30)}]:no-dialog`);
+          continue;
+        }
+
+        // space_menu_button: wait for either notifications menu item OR direct dialog
         openedMenu = true;
-        const menuItem = await waitForCondition(
+        const menuOrDialog = await waitForCondition(
           doc,
-          () => findNotificationsMenuItem(doc),
+          () => {
+            const dlg = findNotificationDialog(doc);
+            if (dlg) return { kind: 'dialog', value: dlg };
+            const item = findNotificationsMenuItem(doc);
+            if (item) return { kind: 'menuitem', value: item };
+            return null;
+          },
           opts.menuTimeoutMs,
           40
         );
 
-        if (!menuItem) {
-          pressEscape(doc);
-          return {
-            status: 'failed',
-            reason: 'notifications_menu_item_not_found',
-            spaceName,
-          };
+        if (menuOrDialog && menuOrDialog.kind === 'dialog') {
+          openedMenu = false;
+          dialogMatch = menuOrDialog.value;
+          break;
         }
 
-        triggerClick(menuItem);
+        if (menuOrDialog && menuOrDialog.kind === 'menuitem') {
+          triggerClick(menuOrDialog.value);
+          openedMenu = false;
+          dialogMatch = await waitForCondition(
+            doc,
+            () => findNotificationDialog(doc),
+            opts.dialogTimeoutMs,
+            40
+          );
+          if (dialogMatch) break;
+          attemptLogs.push(`menu[${trigger.label.slice(0, 30)}]:clicked-item-no-dialog`);
+          await closeMenusGracefully(doc);
+          continue;
+        }
+
+        const seenItems = findVisibleMenuItems(doc)
+          .map((el) => ns.normalizeInlineText(getElementLabel(el)))
+          .filter(Boolean)
+          .slice(0, 8);
+        attemptLogs.push(
+          `btn[${trigger.label.slice(0, 30)}]->items(${seenItems.join('|') || 'none'})`
+        );
+        await closeMenusGracefully(doc);
         openedMenu = false;
       }
 
-      const dialogMatch = await waitForCondition(
-        doc,
-        () => findNotificationDialog(doc),
-        opts.dialogTimeoutMs,
-        40
-      );
-
       if (!dialogMatch) {
-        pressEscape(doc);
+        await closeMenusGracefully(doc);
         return {
           status: 'failed',
-          reason: 'notification_dialog_not_found',
+          reason:
+            attemptLogs.length > 0
+              ? 'notifications_menu_item_not_found'
+              : 'notification_dialog_not_found',
           spaceName,
+          debug: attemptLogs.join(' ; '),
         };
       }
 
-      const { dialog, options: radioOptions } = dialogMatch;
+      const { dialog, dialogDoc, options: radioOptions } = dialogMatch;
+      const activeDoc = dialogDoc || doc;
       const currentOption = radioOptions.find((o) => o.selected) || null;
       const targetOption = radioOptions.find((o) => o.level === opts.targetLevel) || null;
 
       if (!targetOption) {
-        await closeDialogGracefully(doc, dialog);
+        await closeDialogGracefully(activeDoc, dialog);
         return {
           status: 'failed',
           reason: 'target_option_not_found',
           spaceName,
           detectedLevels: radioOptions.map((o) => o.level),
+          debug: radioOptions.map((o) => ns.normalizeInlineText(o.text).slice(0, 30)).join(' | '),
         };
       }
 
@@ -572,7 +776,7 @@
       });
 
       if (!decision.shouldChange) {
-        await closeDialogGracefully(doc, dialog);
+        await closeDialogGracefully(activeDoc, dialog);
         return {
           status: 'skipped',
           reason: decision.reason,
@@ -582,17 +786,16 @@
         };
       }
 
-      // Click target radio option
       triggerClick(targetOption.element);
       const selectedOk = await waitForCondition(
-        doc,
+        activeDoc,
         () => isRadioSelected(targetOption.element),
         opts.selectTimeoutMs,
         30
       );
 
       if (!selectedOk) {
-        await closeDialogGracefully(doc, dialog);
+        await closeDialogGracefully(activeDoc, dialog);
         return {
           status: 'failed',
           reason: 'radio_selection_not_reflected',
@@ -603,7 +806,7 @@
 
       const saveBtn = findDialogButton(dialog, ns.isSaveButtonLabel);
       if (!saveBtn) {
-        await closeDialogGracefully(doc, dialog);
+        await closeDialogGracefully(activeDoc, dialog);
         return {
           status: 'failed',
           reason: 'save_button_not_found',
@@ -615,18 +818,16 @@
       triggerClick(saveBtn);
 
       const closed = await waitForCondition(
-        doc,
+        activeDoc,
         () => !isElementVisible(dialog),
         opts.closeTimeoutMs,
         40
       );
 
       if (!closed) {
-        // Give one brief moment and still report success if target stayed selected,
-        // otherwise close gracefully.
         await sleep(100);
         if (isElementVisible(dialog)) {
-          await closeDialogGracefully(doc, dialog);
+          await closeDialogGracefully(activeDoc, dialog);
           return {
             status: 'failed',
             reason: 'dialog_did_not_close_after_save',
@@ -645,7 +846,7 @@
       };
     } catch (err) {
       if (openedMenu) {
-        pressEscape(doc);
+        await closeMenusGracefully(doc);
       }
       return {
         status: 'failed',
@@ -664,7 +865,10 @@
     pressEscape,
     waitForCondition,
     detectSpaceName,
+    detectConversationKindFromDom,
+    findNotificationTriggerCandidates,
     findNotificationTrigger,
+    findVisibleMenuItems,
     findNotificationsMenuItem,
     findNotificationDialog,
     findDialogButton,

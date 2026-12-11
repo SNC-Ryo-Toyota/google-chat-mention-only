@@ -63,7 +63,29 @@
     return match ? match[1] : null;
   }
 
-  function extractSpaceIdFromUrl(rawUrl) {
+  const RESERVED_CHAT_SEGMENTS = new Set([
+    'home',
+    'mentions',
+    'starred',
+    'welcome',
+    'search',
+    'settings',
+    'shortcuts',
+    'apps',
+    'spaces',
+    'board',
+    'dm',
+    'dms',
+    'direct',
+    'activity',
+    'unread',
+    'drafts',
+    'threads',
+    'frame',
+    'world',
+  ]);
+
+  function extractConversationFromUrl(rawUrl) {
     if (typeof rawUrl !== 'string' || !rawUrl) return null;
 
     let parsed;
@@ -78,42 +100,58 @@
     const path = parsed.pathname || '';
     const hash = parsed.hash || '';
 
-    // Exclude direct messages and non-space views explicitly
-    if (
-      /\/(?:dm|home|mentions|starred|welcome)(?:\/|$)/i.test(path) ||
-      /^#(?:chat\/)?(?:dm|home|mentions|starred|welcome)(?:\/|$)/i.test(hash)
-    ) {
-      return null;
-    }
-
-    // Standard URL patterns:
-    //   /room/<SPACE_ID> or /room/<SPACE_ID>/<THREAD_ID>
-    //   /u/0/room/<SPACE_ID>
-    //   /u/0/app/chat/space/<SPACE_ID>
-    //   /app/chat/space/<SPACE_ID>
-    //   /u/0/chat/space/<SPACE_ID>
-    const pathPatterns = [
+    // 1. Explicit space URL patterns
+    const explicitSpacePatterns = [
       /\/(?:u\/\d+\/)?room\/([A-Za-z0-9_-]{4,})(?:\/|$)/,
       /\/(?:u\/\d+\/)?(?:app\/)?(?:chat\/)?space\/([A-Za-z0-9_-]{4,})(?:\/|$)/,
     ];
-    for (const pattern of pathPatterns) {
+    for (const pattern of explicitSpacePatterns) {
       const m = path.match(pattern);
-      if (m) return m[1];
+      if (m) return { id: m[1], kind: 'space' };
     }
 
-    // Hash routing patterns:
-    //   #chat/space/<SPACE_ID>
-    //   #chat/room/<SPACE_ID>
-    //   #space/<SPACE_ID>
-    const hashPatterns = [
-      /^#(?:chat\/)?(?:space|room)\/([A-Za-z0-9_-]{4,})(?:\/|$)/,
-    ];
-    for (const pattern of hashPatterns) {
-      const m = hash.match(pattern);
-      if (m) return m[1];
+    const explicitHashSpace = hash.match(
+      /^#(?:chat\/)?(?:space|room)\/([A-Za-z0-9_-]{4,})(?:\/|$)/
+    );
+    if (explicitHashSpace) {
+      return { id: explicitHashSpace[1], kind: 'space' };
+    }
+
+    // 2. Explicit DM URL patterns
+    const explicitDmPath = path.match(
+      /\/(?:u\/\d+\/)?(?:app\/)?(?:chat\/)?dm\/([A-Za-z0-9_-]{4,})(?:\/|$)/
+    );
+    if (explicitDmPath) {
+      return { id: explicitDmPath[1], kind: 'dm' };
+    }
+    const explicitHashDm = hash.match(/^#(?:chat\/)?dm\/([A-Za-z0-9_-]{4,})(?:\/|$)/);
+    if (explicitHashDm) {
+      return { id: explicitHashDm[1], kind: 'dm' };
+    }
+
+    // 3. Unified Google Chat URL format:
+    //    https://chat.google.com/app/chat/<ID>
+    //    https://chat.google.com/u/0/app/chat/<ID>
+    //    https://chat.google.com/u/0/app/chat/<ID>/<THREAD_ID>
+    const unifiedPath = path.match(
+      /\/(?:u\/\d+\/)?app\/chat\/([A-Za-z0-9_-]{4,})(?:\/|$)/
+    );
+    if (unifiedPath && !RESERVED_CHAT_SEGMENTS.has(unifiedPath[1].toLowerCase())) {
+      return { id: unifiedPath[1], kind: 'unknown' };
+    }
+
+    const unifiedHash = hash.match(/^#chat\/([A-Za-z0-9_-]{4,})(?:\/|$)/);
+    if (unifiedHash && !RESERVED_CHAT_SEGMENTS.has(unifiedHash[1].toLowerCase())) {
+      return { id: unifiedHash[1], kind: 'unknown' };
     }
 
     return null;
+  }
+
+  function extractSpaceIdFromUrl(rawUrl) {
+    const conv = extractConversationFromUrl(rawUrl);
+    if (!conv || conv.kind === 'dm') return null;
+    return conv.id;
   }
 
   function getFirstLineLower(rawText) {
@@ -233,9 +271,15 @@
   }
 
   function isNotificationsMenuLabel(rawText) {
-    const text = normalizeInlineText(rawText).toLowerCase();
-    if (!text) return false;
+    const normalized = normalizeText(rawText);
+    if (!normalized) return false;
 
+    const lines = normalized
+      .split('\n')
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean);
+
+    const full = lines.join(' ');
     const excluded = [
       'メール',
       'リアクション',
@@ -248,17 +292,18 @@
       'desktop',
       'browser',
     ];
-    if (excluded.some((word) => text.includes(word))) {
+    if (excluded.some((word) => full.includes(word))) {
       return false;
     }
 
-    return (
-      /^(?:通知設定|通知|お知らせ|notifications?|notification\s+settings?)(?:\s|$)/.test(
-        text
-      ) ||
-      /(?:スペースの通知|会話の通知|space\s+notifications?|conversation\s+notifications?)/.test(
-        text
-      )
+    return lines.some(
+      (line) =>
+        /^(?:通知設定|通知を管理|通知のカスタマイズ|通知|お知らせ|notifications?|notification\s+settings?|manage\s+notifications?)(?:[\s:：・\-–—(（]|$)/.test(
+          line
+        ) ||
+        /(?:スペースの通知|会話の通知|space\s+notifications?|conversation\s+notifications?)/.test(
+          line
+        )
     );
   }
 
@@ -325,6 +370,7 @@
     normalizeInlineText,
     normalizeSettings,
     extractSpaceIdFromGroupId,
+    extractConversationFromUrl,
     extractSpaceIdFromUrl,
     getFirstLineLower,
     classifyNotificationOption,

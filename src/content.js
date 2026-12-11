@@ -86,6 +86,7 @@
             previousLevel: result.previousLevel || null,
             appliedLevel: result.appliedLevel || null,
             errorMessage: result.errorMessage || '',
+            debug: result.debug || '',
           });
 
           state.processedSpaces = nextProcessed;
@@ -130,28 +131,47 @@
   }
 
   function getCurrentSpaceId() {
-    // 1. Current frame URL
-    const ownId = ns.extractSpaceIdFromUrl(window.location.href);
-    if (ownId) return ownId;
-
-    // 2. Top frame URL (same-origin on chat.google.com)
+    const urls = [window.location.href];
     try {
       if (window.top && window.top !== window && window.top.location) {
-        const topId = ns.extractSpaceIdFromUrl(window.top.location.href);
-        if (topId) return topId;
+        urls.push(window.top.location.href);
       }
     } catch (_err) {
       // Cross-origin frame: ignore
     }
 
-    // 3. DOM attribute fallback inside main pane (data-group-id="space/<ID>")
-    const main = document.querySelector('[role="main"], main');
-    if (main) {
-      const groupNode = main.querySelector('[data-group-id^="space/"]');
-      if (groupNode) {
-        const domId = ns.extractSpaceIdFromGroupId(groupNode.getAttribute('data-group-id'));
-        if (domId) return domId;
+    let urlConv = null;
+    for (const u of urls) {
+      const c = ns.extractConversationFromUrl(u);
+      if (c) {
+        urlConv = c;
+        break;
       }
+    }
+
+    if (urlConv && urlConv.kind === 'dm') {
+      return null;
+    }
+
+    const domInfo = ns.detectConversationKindFromDom(
+      document,
+      urlConv ? urlConv.id : null
+    );
+
+    if (domInfo.kind === 'dm') {
+      return null;
+    }
+
+    if (urlConv && urlConv.kind === 'space') {
+      return urlConv.id;
+    }
+
+    if (domInfo.kind === 'space') {
+      return domInfo.id || (urlConv ? urlConv.id : null);
+    }
+
+    if (urlConv && urlConv.kind === 'unknown' && urlConv.id) {
+      return urlConv.id;
     }
 
     return null;

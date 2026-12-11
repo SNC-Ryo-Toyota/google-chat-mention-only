@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Google Chat Space Mention-Only Default",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Google Chat のスペースを初めて開いたときに、通知設定を自動で「自分に関連（@メンションのみ）」へ切り替える Chrome 拡張機能です。",
   "permissions": ["storage"],
   "action": {

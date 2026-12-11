@@ -26,6 +26,22 @@ test('extractSpaceIdFromUrl extracts IDs from Google Chat space URLs only', () =
     shared.extractSpaceIdFromUrl('https://chat.google.com/app/chat/space/DDDD3456/thread1'),
     'DDDD3456'
   );
+  assert.equal(
+    shared.extractSpaceIdFromUrl('https://chat.google.com/app/chat/AAQAB1234xyz'),
+    'AAQAB1234xyz'
+  );
+  assert.equal(
+    shared.extractSpaceIdFromUrl('https://chat.google.com/u/0/app/chat/AAQAB1234xyz/thread1'),
+    'AAQAB1234xyz'
+  );
+  assert.deepEqual(
+    shared.extractConversationFromUrl('https://chat.google.com/app/chat/AAQAB1234xyz'),
+    { id: 'AAQAB1234xyz', kind: 'unknown' }
+  );
+  assert.deepEqual(
+    shared.extractConversationFromUrl('https://chat.google.com/u/0/app/chat/dm/DM123456'),
+    { id: 'DM123456', kind: 'dm' }
+  );
 
   // DMs, Home, Mentions, and non-chat hosts must be ignored
   assert.equal(
@@ -125,8 +141,12 @@ test('classifyNotificationOption classifies English space notification options a
 test('isNotificationsMenuLabel matches notifications menu items without false positives', () => {
   assert.equal(shared.isNotificationsMenuLabel('通知'), true);
   assert.equal(shared.isNotificationsMenuLabel('通知設定'), true);
+  assert.equal(shared.isNotificationsMenuLabel('通知\nすべて'), true);
+  assert.equal(shared.isNotificationsMenuLabel('通知: すべて'), true);
+  assert.equal(shared.isNotificationsMenuLabel('通知を管理'), true);
   assert.equal(shared.isNotificationsMenuLabel('お知らせ'), true);
   assert.equal(shared.isNotificationsMenuLabel('Notifications'), true);
+  assert.equal(shared.isNotificationsMenuLabel('Notifications: All'), true);
   assert.equal(shared.isNotificationsMenuLabel('Notification settings'), true);
 
   assert.equal(shared.isNotificationsMenuLabel('メール通知'), false);

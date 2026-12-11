@@ -90,6 +90,8 @@ class MockElement {
     }
     const roleMatch = sel.match(/^\[role="([^"]+)"\]$/);
     if (roleMatch) return this.getAttribute('role') === roleMatch[1];
+    const attrExists = sel.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+    if (attrExists) return this.getAttribute(attrExists[1]) !== null;
     return false;
   }
 
@@ -368,4 +370,94 @@ test('applyNotificationSetting defers when user already has a dialog open', asyn
 
   assert.equal(result.status, 'deferred');
   assert.equal(result.reason, 'user_ui_open');
+});
+
+test('applyNotificationSetting falls back to second candidate button when first menu lacks notifications', async () => {
+  const doc = new MockDocument();
+  const main = new MockElement('div', { role: 'main' });
+  doc.body.appendChild(main);
+
+  // First button has high score (aria-haspopup + text) but opens a non-notifications menu
+  const wrongBtn = new MockElement(
+    'button',
+    { 'aria-haspopup': 'menu', 'aria-label': 'その他のオプション' },
+    'その他'
+  );
+  let wrongMenu = null;
+  wrongBtn._onClick = () => {
+    wrongMenu = new MockElement('div', { role: 'menu' });
+    wrongMenu.appendChild(new MockElement('div', { role: 'menuitem' }, 'リンクをコピー'));
+    doc.body.appendChild(wrongMenu);
+  };
+  doc.body.dispatchEvent = (evt) => {
+    if (evt && evt.key === 'Escape' && wrongMenu) {
+      wrongMenu.remove();
+      wrongMenu = null;
+    }
+    return true;
+  };
+
+  // Second button opens the actual notifications menu
+  const spaceBtn = new MockElement(
+    'button',
+    { 'aria-haspopup': 'menu' },
+    '開発チーム'
+  );
+  let savedLevel = 'all';
+  spaceBtn._onClick = () => {
+    const menu = new MockElement('div', { role: 'menu' });
+    const notifItem = new MockElement('div', { role: 'menuitem' }, '通知\nすべて');
+    notifItem._onClick = () => {
+      menu.remove();
+      const dialog = new MockElement('div', { role: 'dialog' });
+      const rAll = new MockElement('div', { role: 'radio', 'aria-checked': 'true' }, 'すべて');
+      const rMentions = new MockElement(
+        'div',
+        { role: 'radio', 'aria-checked': 'false' },
+        '自分に関連'
+      );
+      rMentions._onClick = () => {
+        rAll.setAttribute('aria-checked', 'false');
+        rMentions.setAttribute('aria-checked', 'true');
+      };
+      const saveBtn = new MockElement('button', {}, '保存');
+      saveBtn._onClick = () => {
+        savedLevel = 'mentions';
+        dialog.remove();
+      };
+      dialog.appendChild(rAll);
+      dialog.appendChild(rMentions);
+      dialog.appendChild(saveBtn);
+      doc.body.appendChild(dialog);
+    };
+    menu.appendChild(notifItem);
+    doc.body.appendChild(menu);
+  };
+
+  main.appendChild(wrongBtn);
+  main.appendChild(spaceBtn);
+
+  const result = await domAuto.applyNotificationSetting(doc, {
+    targetLevel: 'mentions',
+    menuTimeoutMs: 120,
+    dialogTimeoutMs: 500,
+  });
+
+  assert.equal(result.status, 'updated');
+  assert.equal(savedLevel, 'mentions');
+});
+
+test('detectConversationKindFromDom distinguishes space vs dm via data-group-id and tabs', () => {
+  const dmDoc = new MockDocument();
+  const dmMain = new MockElement('main');
+  dmMain.appendChild(new MockElement('div', { 'data-group-id': 'dm/XYZ12345' }));
+  dmDoc.body.appendChild(dmMain);
+  assert.equal(domAuto.detectConversationKindFromDom(dmDoc, 'XYZ12345').kind, 'dm');
+
+  const spaceDoc = new MockDocument();
+  const spaceMain = new MockElement('main');
+  spaceMain.appendChild(new MockElement('div', { role: 'tab' }, 'チャット'));
+  spaceMain.appendChild(new MockElement('div', { role: 'tab' }, 'タスク'));
+  spaceDoc.body.appendChild(spaceMain);
+  assert.equal(domAuto.detectConversationKindFromDom(spaceDoc, 'AAQAB999').kind, 'space');
 });
