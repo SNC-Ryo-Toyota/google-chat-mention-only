@@ -1,0 +1,49 @@
+name: Release Extension ZIP
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate manifest.json
+        run: node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
+      - name: Run unit tests
+        run: node --test tests/*.test.mjs
+      - name: Package extension ZIP
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG_DIR="google-chat-mention-only"
+          mkdir -p "dist/${PKG_DIR}"
+          cp manifest.json README.md LICENSE "dist/${PKG_DIR}/"
+          cp -R icons src "dist/${PKG_DIR}/"
+          (cd dist && zip -r "google-chat-mention-only-${TAG}.zip" "${PKG_DIR}")
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          printf '%s\n' \
+            '## インストール方法（macOS / Windows 共通）' \
+            '' \
+            "1. 下の **Assets** から \`google-chat-mention-only-${TAG}.zip\` をダウンロードして展開します" \
+            '   - ※ 展開後のフォルダは Chrome が参照し続けるため、削除しない場所（例: `Documents` 等）に置いてください' \
+            '2. Chrome で `chrome://extensions/` を開きます' \
+            '3. 右上の **デベロッパー モード** を ON にします' \
+            '4. 左上の **パッケージ化されていない拡張機能を読み込む** をクリックし、展開した `google-chat-mention-only` フォルダ（`manifest.json` が入っているフォルダ）を選択します' \
+            '5. すでに Google Chat (`https://chat.google.com/`) を開いている場合は、初回読み込み時のみページをリロードしてください' \
+            > dist/release-notes.md
+          gh release create "${TAG}" "dist/google-chat-mention-only-${TAG}.zip" \
+            --title "Google Chat Space Mention-Only Default ${TAG}" \
+            --notes-file dist/release-notes.md \
+            --generate-notes

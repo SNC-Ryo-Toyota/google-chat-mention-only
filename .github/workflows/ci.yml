@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate manifest.json
+        run: node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
+      - name: Syntax check
+        run: |
+          node --check src/shared.js
+          node --check src/dom-automation.js
+          node --check src/content.js
+          node --check src/popup.js
+      - name: Run unit tests
+        run: node --test tests/*.test.mjs

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Google Chat Space Mention-Only Default</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="header">
+        <div class="title-group">
+          <img src="../icons/icon48.png" alt="" class="logo" width="24" height="24" />
+          <h1>スペース通知デフォルト</h1>
+        </div>
+        <label class="toggle" aria-label="自動設定の有効化">
+          <input type="checkbox" id="enabled-toggle" />
+          <span class="toggle-slider"></span>
+        </label>
+      </header>
+
+      <section class="status-card" id="current-space-card">
+        <div class="status-header">
+          <span class="section-title-inline">開いているスペース</span>
+          <span class="badge" id="space-badge">確認中</span>
+        </div>
+        <div class="space-name" id="space-name">Google Chat のスペースを開くと表示されます</div>
+        <button type="button" class="btn btn-primary" id="apply-now-btn" disabled>
+          このスペースに今すぐ適用
+        </button>
+      </section>
+
+      <fieldset class="setting-group" id="target-fieldset">
+        <legend class="section-title">初回アクセス時に適用する設定</legend>
+        <div class="options" id="target-options"></div>
+      </fieldset>
+
+      <section class="checks-group" id="checks-group">
+        <label class="check-item" id="preserve-none-label">
+          <input type="checkbox" id="preserve-none-check" />
+          <span>すでに「なし（通知オフ）」のスペースは上書きしない</span>
+        </label>
+        <label class="check-item">
+          <input type="checkbox" id="show-toast-check" />
+          <span>変更時に画面右下に通知トーストを表示</span>
+        </label>
+      </section>
+
+      <section class="history-bar">
+        <span class="history-count" id="processed-count">処理済みスペース: 0 件</span>
+        <button type="button" class="btn btn-ghost" id="reset-history-btn">
+          履歴リセット
+        </button>
+      </section>
+
+      <details class="logs-details" id="logs-details">
+        <summary>最近の動作ログ</summary>
+        <ul class="logs-list" id="logs-list"></ul>
+      </details>
+
+      <footer class="footer">
+        <span class="note">対象: chat.google.com（スペースのみ）</span>
+        <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
+      </footer>
+    </main>
+
+    <script src="shared.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>
